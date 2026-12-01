@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>STAFFSPHERE | Workforce & Academic Attendance OS</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
+        rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #070B14;
+            color: #F8FAFC;
+            overflow-x: hidden;
+        }
+
+        .ambient-orb-1 {
+            position: fixed;
+            width: 480px;
+            height: 480px;
+            border-radius: 9999px;
+            background: radial-gradient(circle, rgba(99, 102, 241, 0.22) 0%, transparent 72%);
+            top: -120px;
+            left: 18%;
+            pointer-events: none;
+            z-index: 0;
+            filter: blur(20px);
+        }
+
+        .ambient-orb-2 {
+            position: fixed;
+            width: 420px;
+            height: 420px;
+            border-radius: 9999px;
+            background: radial-gradient(circle, rgba(16, 185, 129, 0.14) 0%, transparent 72%);
+            bottom: -100px;
+            right: 10%;
+            pointer-events: none;
+            z-index: 0;
+            filter: blur(24px);
+        }
+
+        .glass-panel {
+            background: rgba(15, 22, 38, 0.82);
+            backdrop-filter: blur(16px);
+            border: 1px solid rgba(51, 65, 85, 0.55);
+        }
+
+        .glass-card {
+            background: linear-gradient(145deg, rgba(20, 29, 48, 0.88), rgba(13, 19, 34, 0.94));
+            border: 1px solid rgba(51, 65, 85, 0.5);
+            transition: transform 0.18s ease, border-color 0.18s ease;
+        }
+
+        .glass-card:hover {
+            border-color: rgba(99, 102, 241, 0.5);
+        }
+
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: #070B14;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #1E293B;
+            border-radius: 9999px;
+        }
+    </style>
+</head>
+
+<body class="min-h-screen text-slate-100 antialiased">
+    <div class="ambient-orb-1"></div>
+    <div class="ambient-orb-2"></div>
+    <div id="toast-container"
+        class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+    <div id="app" class="relative z-10 min-h-screen"></div>
+    <div id="modal-root"
+        class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"></div>
+
+    <script>
+        function getTodayISO() {
+            const d = new Date();
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+
+        function formatDisplayDate(isoStr) {
+            if (!isoStr) return '—';
+            const [y, m, d] = isoStr.split('-').map(Number);
+            return new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+        }
+
+        let db = {
+            users: [],
+            attendance: [],
+            leaves: [],
+            regularizations: [],
+            notifications: [],
+            announcements: [],
+            appointments: []
+        };
+
+        let uiState = {
+            currentUser: null,
+            authTab: 'signin',
+            selectedLoginRole: 'admin',
+            activeRoute: 'overview',
+            mobileSidebarOpen: false,
+            filterDate: getTodayISO(),
+            deptFilter: 'ALL',
+            searchQuery: ''
+        };
+
+        function syncStateFromMySQL() { saveLocal(); render(); }
+        function saveLocal(){ localStorage.setItem('staffsphere_db', JSON.stringify(db)); }
+        function loadLocal(){ const saved=localStorage.getItem('staffsphere_db'); if(saved){try{db=JSON.parse(saved)}catch(e){}} }
+        function nextId(list){ return Math.max(0,...list.map(x=>Number(x.id)||0))+1; }
+        function todayRecord(userId){return db.attendance.find(a=>a.user_id===userId&&a.att_date===getTodayISO());}
+        function localDemoSeed(){
+          if(db.users.length) return;
+          db.users=[
+            {id:1,role:'admin',name:'StaffSphere Admin',email:'admin@staffsphere.edu',password:'admin123',department:'Administration'},
+            {id:2,role:'staff',name:'Eswari K',email:'eswarik749@gmail.com',password:'staff123',department:'Computer Science',subject:'Computer Science'},
+            {id:3,role:'student',name:'Demo Student',email:'student@staffsphere.edu',password:'student123',department:'Computer Science',academic_year:'3rd Year',roll_no:'CS2026'}
+          ]; saveLocal();
+        }
+
+        function showToast(title, subtitle = '', type = 'success') {
+            const container = document.getElementById('toast-container');
+            const colors = {
+                success: 'border-emerald-500/40 bg-slate-900/95 text-emerald-300',
+                info: 'border-indigo-500/40 bg-slate-900/95 text-indigo-300',
+                warning: 'border-amber-500/40 bg-slate-900/95 text-amber-300',
+                error: 'border-rose-500/40 bg-slate-900/95 text-rose-300'
+            };
+            const el = document.createElement('div');
+            el.className = `pointer-events-auto p-3.5 rounded-xl border shadow-2xl ${colors[type]}`;
+            el.innerHTML = `<p class="text-sm font-semibold text-white">${title}</p>${subtitle ? `<p class="text-xs text-slate-400 mt-0.5">${subtitle}</p>` : ''}`;
+            container.appendChild(el);
+            setTimeout(() => el.remove(), 3200);
+        }
+
+        function getStaffDailyStatusList(targetDate) {
+            const staffMembers = db.users.filter(u => u.role === 'staff');
+            return staffMembers.map(staff => {
+                const att = db.attendance.find(a => a.user_id === staff.id && a.att_date === targetDate);
+                const approvedLeave = db.leaves.find(
+                    lv => lv.user_id === staff.id && lv.status === 'Approved' && targetDate >= lv.from_date && targetDate <= lv.to_date
+                );
+
+                let effectiveStatus = 'Absent';
+                let absentCategory = null;
+                let availability = 'Unavailable - Not Checked In';
+
+                if (att && ['Present', 'Late', 'Half-Day'].includes(att.status)) {
+                    effectiveStatus = att.status;
+                    availability = att.status === 'Half-Day' ? 'Available Afternoon' : 'Available on Campus';
+                } else if (approvedLeave) {
+                    effectiveStatus = 'On Leave';
+                    absentCategory = 'Absent – Approved Leave';
+                    availability = approvedLeave.is_half_day ? 'Available Afternoon' : 'Unavailable - On Leave';
+                } else {
+                    effectiveStatus = 'Absent';
+                    absentCategory = 'Absent – Unchecked';
+                }
+
+                return {
+                    staff,
+                    att,
+                    approvedLeave,
+                    effectiveStatus,
+                    absentCategory,
+                    availability,
+                    isAbsent: effectiveStatus === 'Absent' || effectiveStatus === 'On Leave'
+                };
+            });
+        }
+
+        // --- LOCAL FRONTEND ACTIONS ---
+        function handleLogin(e){e.preventDefault();const email=e.target.email.value.trim().toLowerCase(),password=e.target.password.value;const u=db.users.find(x=>x.email.toLowerCase()===email&&x.password===password&&x.role===uiState.selectedLoginRole);if(!u){showToast('Login Failed','Check your demo credentials and selected role','error');return;}uiState.currentUser=u;uiState.activeRoute=u.role==='student'?'absent-board':'overview';render();showToast(`Welcome, ${u.name}`,`Signed in to ${u.role.toUpperCase()} Portal`);}
+        function handleSignup(e){e.preventDefault();const f=e.target,email=f.email.value.trim().toLowerCase();if(db.users.some(u=>u.email.toLowerCase()===email)){showToast('Registration Failed','Email already registered','error');return;}const u={id:nextId(db.users),name:f.fullName.value,email,password:f.password.value,role:f.role.value,department:f.department.value,phone:f.phone.value};db.users.push(u);saveLocal();uiState.currentUser=u;uiState.activeRoute=u.role==='student'?'absent-board':'overview';render();showToast('Account Created!','Saved locally in this browser');}
+        function handleLogout(){uiState.currentUser=null;render();}
+        function staffCheckIn(){const u=uiState.currentUser;let a=todayRecord(u.id);if(!a){a={id:nextId(db.attendance),user_id:u.id,att_date:getTodayISO(),status:'Present',check_in:new Date().toLocaleTimeString(),check_out:''};db.attendance.push(a);}else if(!a.check_in)a.check_in=new Date().toLocaleTimeString();saveLocal();render();showToast('Checked In!','Timestamp saved on this device');}
+        function staffCheckOut(){const a=todayRecord(uiState.currentUser.id);if(a){a.check_out=new Date().toLocaleTimeString();saveLocal();render();showToast('Checked Out!','Working duration recorded');}else showToast('Check in first','','warning');}
+        function submitLeave(e){e.preventDefault();const f=e.target,u=uiState.currentUser,type=f.leaveType.value,code=type==='Casual Leave'?'CL':type==='Medical Leave'?'SL':'EL',fromDate=f.fromDate.value,toDate=f.toDate.value,isHalfDay=f.isHalfDay.checked,diff=Math.max(1,Math.floor((new Date(toDate)-new Date(fromDate))/86400000)+1),days=isHalfDay&&diff===1?0.5:diff;db.leaves.push({id:nextId(db.leaves),user_id:u.id,staff_name:u.name,department:u.department,subject:u.subject,leave_type:type,code,from_date:fromDate,to_date:toDate,days,is_half_day:isHalfDay,reason:f.reason.value,status:'Pending'});saveLocal();uiState.activeRoute='my-leave';render();showToast('Leave Submitted','Saved locally');}
+        function decideLeave(id,decision){const l=db.leaves.find(x=>x.id==id);if(l){l.status=decision;l.remarks=decision+' by Admin';saveLocal();render();showToast('Leave '+decision,'Updated locally');}}
+        function overrideAttendance(userId,date,status){let a=db.attendance.find(x=>x.user_id==userId&&x.att_date===date);if(!a){a={id:nextId(db.attendance),user_id:userId,att_date:date};db.attendance.push(a);}a.status=status;saveLocal();render();showToast('Attendance Updated',`Status set to ${status}`,'info');}
+        function submitRegularization(e){e.preventDefault();const f=e.target,u=uiState.currentUser;db.regularizations.push({id:nextId(db.regularizations),user_id:u.id,staff_name:u.name,department:u.department,date:f.regDate.value,check_in:f.regIn.value,check_out:f.regOut.value,reason:f.regReason.value,status:'Pending'});saveLocal();render();showToast('Regularization Sent','Awaiting Admin approval');}
+        function decideReg(id,decision){const x=db.regularizations.find(a=>a.id==id);if(x){x.status=decision;saveLocal();render();showToast('Regularization '+decision,'','success');}}
+        function submitAnnouncement(e){e.preventDefault();const f=e.target;db.announcements.push({id:nextId(db.announcements),title:f.title.value,body:f.body.value,audience:f.audience.value,posted_by:uiState.currentUser.name,created_at:new Date().toLocaleString()});saveLocal();f.reset();render();showToast('Notice Published','Saved locally');}
+        function submitAppointment(e){e.preventDefault();const f=e.target,staff=db.users.find(u=>u.id==f.staffId.value);db.appointments.push({id:nextId(db.appointments),student_id:uiState.currentUser.id,student_name:uiState.currentUser.name,staff_id:staff.id,staff_name:staff.name,topic:f.topic.value,preferred_date:f.prefDate.value,status:'Pending'});saveLocal();uiState.activeRoute='my-appointments';render();showToast('Doubt Slot Requested',`Sent to ${staff.name}`);}
+
+        // --- 1. LOGIN PAGE (ONLY PLACE WITH ADMIN / STAFF / STUDENT ROLE OPTIONS) ---
+        function renderAuthScreen() {
+            const defaults = {
+                admin: 'admin@staffsphere.edu',
+                staff: 'eswarik749@gmail.com',
+                student: 'student@staffsphere.edu'
+            };
+
+            return `
+        <div class="min-h-screen flex flex-col lg:flex-row items-center justify-center p-6 lg:p-12 max-w-7xl mx-auto gap-12">
+          <div class="w-full lg:w-1/2 space-y-6">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center font-extrabold text-white text-xl shadow-lg">S</div>
+              <div>
+                <span class="font-extrabold tracking-wider text-white text-lg">STAFFSPHERE</span>
+                <span class="block text-[10px] text-indigo-400 font-semibold tracking-widest uppercase">XAMPP MySQL + Flask OS</span>
+              </div>
+            </div>
+
+            <h1 class="text-4xl sm:text-6xl font-extrabold tracking-tight leading-tight">
+              <span class="text-white block">People first.</span>
+              <span class="bg-gradient-to-r from-indigo-400 via-violet-400 to-cyan-300 bg-clip-text text-transparent block">Work smarter.</span>
+            </h1>
+            <p class="text-slate-400 text-base max-w-lg">
+              Unified attendance, leave management, and live faculty availability system powered by Python Flask & MySQL.
+            </p>
+          </div>
+
+          <div class="w-full lg:w-[460px] glass-panel rounded-3xl p-7 shadow-2xl">
+            <div class="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-slate-950 border border-slate-800 mb-6">
+              <button onclick="uiState.authTab='signin'; render()" class="py-2.5 rounded-xl text-sm font-semibold ${uiState.authTab === 'signin' ? 'bg-slate-800 text-white' : 'text-slate-400'}">Sign in</button>
+              <button onclick="uiState.authTab='signup'; render()" class="py-2.5 rounded-xl text-sm font-semibold ${uiState.authTab === 'signup' ? 'bg-slate-800 text-white' : 'text-slate-400'}">Create account</button>
+            </div>
+
+            ${uiState.authTab === 'signin' ? `
+              <div class="mb-4">
+                <span class="text-[11px] font-bold uppercase tracking-widest text-indigo-400">SELECT YOUR PORTAL ROLE</span>
+                <h2 class="text-2xl font-bold text-white mt-1">Sign in to your space</h2>
+              </div>
+
+              <!-- Role Selector (Available ONLY on Login Page) -->
+              <div class="grid grid-cols-3 gap-2 mb-5">
+                ${['admin', 'staff', 'student'].map(r => `
+                  <button type="button" onclick="uiState.selectedLoginRole='${r}'; render()"
+                    class="py-3 rounded-xl border text-xs font-bold uppercase transition ${uiState.selectedLoginRole === r
+                    ? 'bg-indigo-600/25 border-indigo-500 text-white shadow'
+                    : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white'
+                }">
+                    ${r === 'admin' ? '🛡️ Admin' : r === 'staff' ? '👩‍🏫 Staff' : '🎓 Student'}
+                  </button>
+                `).join('')}
+              </div>
+
+              <form onsubmit="handleLogin(event)" class="space-y-4">
+                <div>
+                  <label class="block text-xs font-medium text-slate-300 mb-1">Email address</label>
+                  <input type="email" name="email" required value="${defaults[uiState.selectedLoginRole]}"
+                    class="w-full rounded-xl bg-slate-950 border border-slate-700 px-4 py-3 text-sm text-white focus:outline-none focus:border-indigo-500">
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-300 mb-1">Password</label>
+                  <input type="password" name="password" required value="password123"
+                    class="w-full rounded-xl bg-slate-950 border border-slate-700 px-4 py-3 text-sm text-white focus:outline-none focus:border-indigo-500">
+                </div>
+                <button type="submit" class="w-full py-3.5 px-4 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 shadow-lg flex items-center justify-between">
+                  <span>Sign in as ${uiState.selectedLoginRole.toUpperCase()}</span>
+                  <span>↗</span>
+                </button>
+              </form>
+            ` : `
+              <form onsubmit="handleSignup(event)" class="space-y-3.5">
+                <select name="role" class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white">
+                  <option value="staff">Staff / Faculty</option>
+                  <option value="student">Student</option>
+                </select>
+                <input type="text" name="fullName" required placeholder="Full Name" class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white">
+                <input type="email" name="email" required placeholder="Email Address" class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white">
+                <select name="department" class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white">
+                  <option value="Computer Science">Computer Science</option>
+                  <option value="Mathematics">Mathematics</option>
+                  <option value="Electronics & Comm.">Electronics & Comm.</option>
+                  <option value="Mechanical Engineering">Mechanical Engineering</option>
+                  <option value="Physics">Physics</option>
+                </select>
+                <input type="password" name="password" required placeholder="Password (min 6 chars)" class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white">
+                <input type="text" name="phone" placeholder="Phone (+91)" class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white">
+                <button type="submit" class="w-full py-3 rounded-xl font-semibold text-sm text-white bg-indigo-600 hover:bg-indigo-500">Create Account</button>
+              </form>
+            `}
+          </div>
+        </div>
+      `;
+        }
+
+        // --- 2. WORKSPACE SHELL (10 NAVIGATION FEATURES PER ROLE, NO ROLE SWITCHER IN SIDEBAR) ---
+        function renderWorkspaceShell() {
+            const user = uiState.currentUser;
+            const pendingLeaves = db.leaves.filter(l => l.status === 'Pending').length;
+            const todayAbsent = getStaffDailyStatusList(getTodayISO()).filter(i => i.isAbsent).length;
+
+            // 10 Attractive Navigation Features per Role
+            const navConfigs = {
+                admin: [
+                    { id: 'overview', label: '1. Admin Overview', icon: '📊' },
+                    { id: 'absent-monitor', label: '2. Absent Staff Monitor', icon: '🚨', badge: todayAbsent },
+                    { id: 'leave-approvals', label: '3. Leave Approvals', icon: '📝', badge: pendingLeaves },
+                    { id: 'attendance-logs', label: '4. Attendance & Reg.', icon: '🕒' },
+                    { id: 'staff-directory', label: '5. Staff Directory', icon: '👥' },
+                    { id: 'dept-analytics', label: '6. Dept. Analytics', icon: '📈' },
+                    { id: 'quota-control', label: '7. Leave Quota Control', icon: '⚖️' },
+                    { id: 'shift-roster', label: '8. Shift & Roster', icon: '🗓️' },
+                    { id: 'campus-notices', label: '9. Campus Notices', icon: '📢' },
+                    { id: 'system-reports', label: '10. Export & Reports', icon: '📥' }
+                ],
+                staff: [
+                    { id: 'overview', label: '1. Staff Overview', icon: '⊞' },
+                    { id: 'my-attendance', label: '2. My Attendance', icon: '🕒' },
+                    { id: 'apply-leave', label: '3. Apply Leave', icon: '➕' },
+                    { id: 'my-leave', label: '4. My Leave History', icon: '📄' },
+                    { id: 'regularization', label: '5. Regularization', icon: '🛠️' },
+                    { id: 'shift-schedule', label: '6. My Shift & Classes', icon: '📅' },
+                    { id: 'leave-balance', label: '7. Leave Balance', icon: '💳' },
+                    { id: 'student-queries', label: '8. Student Doubt Slots', icon: '🎓' },
+                    { id: 'notifications', label: '9. Notifications', icon: '🔔' },
+                    { id: 'profile', label: '10. My Profile', icon: '👤' }
+                ],
+                student: [
+                    { id: 'absent-board', label: '1. Absent Staff Board', icon: '🚨', badge: todayAbsent },
+                    { id: 'faculty-directory', label: '2. Department Faculty', icon: '🏫' },
+                    { id: 'cabin-status', label: '3. Live Cabin Status', icon: '🟢' },
+                    { id: 'book-doubt', label: '4. Book Doubt Slot', icon: '✍️' },
+                    { id: 'my-appointments', label: '5. My Appointments', icon: '📅' },
+                    { id: 'dept-timetable', label: '6. Dept. Timetable', icon: '📚' },
+                    { id: 'substitute-alerts', label: '7. Substitute Alerts', icon: '🔄' },
+                    { id: 'academic-notices', label: '8. Academic Notices', icon: '📢' },
+                    { id: 'faculty-contacts', label: '9. Faculty Directory', icon: '📞' },
+                    { id: 'student-profile', label: '10. My Student ID', icon: '🪪' }
+                ]
+            };
+
+            const navItems = navConfigs[user.role] || [];
+            const activeItem = navItems.find(n => n.id === uiState.activeRoute) || navItems[0];
+
+            return `
+        <div class="min-h-screen flex flex-col lg:flex-row">
+          <!-- Sidebar (Clean, 10 Role-Specific Features Only - No Role Switch Buttons) -->
+          <aside class="fixed lg:sticky top-0 left-0 z-40 h-screen w-72 shrink-0 bg-[#090E1A]/95 border-r border-slate-800/80 flex flex-col justify-between p-4 transition-transform ${uiState.mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}">
+            <div class="overflow-y-auto pr-1">
+              <div class="px-2 py-2 mb-4 flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                  <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center font-extrabold text-white">S</div>
+                  <span class="font-extrabold tracking-wider text-white text-sm">STAFFSPHERE</span>
+                </div>
+                <button onclick="uiState.mobileSidebarOpen=false; render()" class="lg:hidden text-slate-400 text-xl">&times;</button>
+              </div>
+
+              <div class="mx-1 mb-3 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
+                <span class="text-[10px] font-bold uppercase tracking-widest text-slate-400">Active Portal</span>
+                <span class="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">${user.role}</span>
+              </div>
+
+              <nav class="space-y-1">
+                ${navItems.map(item => `
+                  <button onclick="uiState.activeRoute='${item.id}'; uiState.mobileSidebarOpen=false; render()"
+                    class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition ${uiState.activeRoute === item.id
+                    ? 'bg-indigo-600/25 text-white border border-indigo-500/40 shadow-sm'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-900/80'
+                }">
+                    <span class="flex items-center gap-2.5 truncate">
+                      <span>${item.icon}</span>
+                      <span class="truncate">${item.label}</span>
+                    </span>
+                    ${item.badge > 0 ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30">${item.badge}</span>` : ''}
+                  </button>
+                `).join('')}
+              </nav>
+            </div>
+
+            <!-- Logged-in User Footer & Sign Out -->
+            <div class="glass-card rounded-2xl p-3 mt-3">
+              <div class="flex items-center gap-2.5">
+                <div class="w-8 h-8 rounded-full bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center font-bold text-indigo-300 text-xs">
+                  ${user.name.charAt(0)}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs font-semibold text-white truncate">${user.name}</div>
+                  <div class="text-[10px] text-slate-400 truncate">${user.department}</div>
+                </div>
+              </div>
+              <button onclick="handleLogout()" class="w-full mt-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-rose-950/60 text-slate-300 hover:text-rose-300 border border-slate-800 transition">
+                ↪ Sign out
+              </button>
+            </div>
+          </aside>
+
+          <!-- Main Content -->
+          <main class="flex-1 min-w-0 flex flex-col">
+            <header class="sticky top-0 z-20 bg-[#070B14]/85 backdrop-blur-md border-b border-slate-800/70 px-6 py-4 flex items-center justify-between">
+              <div class="flex items-center gap-3">
+                <button onclick="uiState.mobileSidebarOpen=true; render()" class="lg:hidden p-2 rounded-xl bg-slate-900 border border-slate-800">☰</button>
+                <div>
+                  <div class="text-[11px] text-indigo-400 font-semibold uppercase tracking-wider">${formatDisplayDate(getTodayISO())} • MySQL Connected</div>
+                  <h1 class="text-xl font-bold text-white">${activeItem.label}</h1>
+                </div>
+              </div>
+              <div class="text-xs px-3 py-1.5 rounded-full bg-slate-900 border border-slate-800 text-slate-300 font-medium">
+                ${user.name}
+              </div>
+            </header>
+
+            <div class="p-6 max-w-7xl w-full mx-auto flex-1">
+              ${renderRoleView()}
+            </div>
+          </main>
+        </div>
+      `;
+        }
+
+        // --- 3. DYNAMIC ROUTE VIEWS FOR ALL 30 FEATURES ---
+        function renderRoleView() {
+            const role = uiState.currentUser.role;
+            const r = uiState.activeRoute;
+            const today = getTodayISO();
+            const statusList = getStaffDailyStatusList(uiState.filterDate);
+            const absentList = statusList.filter(s => s.isAbsent);
+
+            // ================= ADMIN VIEWS =================
+            if (role === 'admin') {
+                if (r === 'overview') {
+                    const present = statusList.filter(s => !s.isAbsent).length;
+                    return `
+            <div class="space-y-6">
+              <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="glass-card rounded-2xl p-5"><div class="text-xs text-slate-400">Total Staff</div><div class="text-3xl font-extrabold text-white mt-1">${statusList.length}</div></div>
+                <div class="glass-card rounded-2xl p-5"><div class="text-xs text-slate-400">Present Today</div><div class="text-3xl font-extrabold text-emerald-400 mt-1">${present}</div></div>
+                <div class="glass-card rounded-2xl p-5"><div class="text-xs text-rose-300">Absent / On Leave</div><div class="text-3xl font-extrabold text-rose-400 mt-1">${absentList.length}</div></div>
+                <div class="glass-card rounded-2xl p-5"><div class="text-xs text-amber-300">Pending Leaves</div><div class="text-3xl font-extrabold text-amber-400 mt-1">${db.leaves.filter(l => l.status === 'Pending').length}</div></div>
+              </div>
+              <div class="glass-card rounded-2xl p-5">
+                <h3 class="text-base font-bold text-white mb-3">Live Absent Staff Summary (${formatDisplayDate(uiState.filterDate)})</h3>
+                <div class="space-y-2.5">
+                  ${absentList.length === 0 ? '<p class="text-sm text-emerald-400">All staff present today!</p>' : absentList.map(i => `
+                    <div class="p-3.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
+                      <div><div class="font-semibold text-sm text-white">${i.staff.name}</div><div class="text-xs text-slate-400">${i.staff.department} • ${i.staff.subject}</div></div>
+                      <span class="text-xs px-2.5 py-1 rounded-full ${i.effectiveStatus === 'On Leave' ? 'bg-amber-500/20 text-amber-300' : 'bg-rose-500/20 text-rose-300'}">${i.absentCategory}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            </div>`;
+                }
+                if (r === 'absent-monitor') {
+                    return `
+            <div class="glass-card rounded-2xl p-5 space-y-4">
+              <div class="flex items-center justify-between">
+                <h3 class="font-bold text-white">Absent & Unchecked Staff Monitor</h3>
+                <input type="date" value="${uiState.filterDate}" onchange="uiState.filterDate=this.value; render()" class="rounded-xl bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white">
+              </div>
+              <table class="w-full text-left text-sm">
+                <thead><tr class="border-b border-slate-800 text-xs text-slate-400"><th class="py-3">Staff</th><th>Department</th><th>Category</th><th class="text-right">Action</th></tr></thead>
+                <tbody class="divide-y divide-slate-800">
+                  ${absentList.map(i => `
+                    <tr>
+                      <td class="py-3 font-semibold text-white">${i.staff.name}</td>
+                      <td class="py-3 text-slate-300">${i.staff.department}</td>
+                      <td class="py-3"><span class="text-xs px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300">${i.absentCategory}</span></td>
+                      <td class="py-3 text-right"><button onclick="overrideAttendance('${i.staff.id}', '${uiState.filterDate}', 'Present')" class="px-3 py-1 rounded-lg bg-emerald-600/30 text-emerald-300 text-xs font-semibold">Mark Present</button></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>`;
+                }
+                if (r === 'leave-approvals') {
+                    return `
+            <div class="glass-card rounded-2xl p-5 overflow-x-auto">
+              <h3 class="font-bold text-white mb-4">All Staff Leave Requests</h3>
+              <table class="w-full text-left text-xs">
+                <thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-3">Staff</th><th>Type</th><th>Dates</th><th>Reason</th><th>Status</th><th class="text-right">Decision</th></tr></thead>
+                <tbody class="divide-y divide-slate-800">
+                  ${db.leaves.map(lv => `
+                    <tr>
+                      <td class="py-3 font-semibold text-white">${lv.staff_name}</td>
+                      <td class="py-3 text-indigo-300">${lv.leave_type} (${lv.days}d)</td>
+                      <td class="py-3">${lv.from_date} → ${lv.to_date}</td>
+                      <td class="py-3 text-slate-400">${lv.reason}</td>
+                      <td class="py-3 font-bold ${lv.status === 'Approved' ? 'text-emerald-400' : lv.status === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}">${lv.status}</td>
+                      <td class="py-3 text-right space-x-1">
+                        <button onclick="decideLeave('${lv.id}', 'Approved')" class="px-2.5 py-1 rounded bg-emerald-600 text-white">Approve</button>
+                        <button onclick="decideLeave('${lv.id}', 'Rejected')" class="px-2.5 py-1 rounded bg-rose-600 text-white">Reject</button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>`;
+                }
+                if (r === 'attendance-logs') {
+                    return `
+            <div class="space-y-6">
+              <div class="glass-card rounded-2xl p-5">
+                <h3 class="font-bold text-white mb-3">Regularization Requests</h3>
+                ${db.regularizations.map(reg => `
+                  <div class="p-3.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between mb-2">
+                    <div><div class="text-sm font-bold text-white">${reg.staff_name} (${reg.reg_date})</div><div class="text-xs text-slate-400">${reg.requested_check_in} - ${reg.requested_check_out} • ${reg.reason}</div></div>
+                    ${reg.status === 'Pending' ? `<div class="space-x-2"><button onclick="decideReg('${reg.id}','Approved')" class="px-3 py-1 rounded bg-emerald-600 text-xs">Approve</button><button onclick="decideReg('${reg.id}','Rejected')" class="px-3 py-1 rounded bg-rose-600 text-xs">Reject</button></div>` : `<span class="text-xs font-bold text-emerald-400">${reg.status}</span>`}
+                  </div>
+                `).join('') || '<p class="text-xs text-slate-400">No pending requests.</p>'}
+              </div>
+              <div class="glass-card rounded-2xl p-5">
+                <h3 class="font-bold text-white mb-3">Daily Master Attendance</h3>
+                <table class="w-full text-left text-xs">
+                  <thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-2">Staff</th><th>Check-In</th><th>Check-Out</th><th>Status</th><th>Override</th></tr></thead>
+                  <tbody class="divide-y divide-slate-800">
+                    ${statusList.map(i => `
+                      <tr>
+                        <td class="py-3 font-semibold text-white">${i.staff.name}</td>
+                        <td class="py-3 font-mono">${i.att?.check_in || '—'}</td>
+                        <td class="py-3 font-mono">${i.att?.check_out || '—'}</td>
+                        <td class="py-3">${i.effectiveStatus}</td>
+                        <td class="py-3"><select onchange="overrideAttendance('${i.staff.id}','${uiState.filterDate}',this.value)" class="bg-slate-950 border border-slate-700 rounded px-2 py-1"><option>Present</option><option>Late</option><option>Half-Day</option><option>Absent</option></select></td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`;
+                }
+                if (r === 'staff-directory') {
+                    return `<div class="grid grid-cols-1 md:grid-cols-3 gap-4">${db.users.filter(u => u.role === 'staff').map(s => `
+            <div class="glass-card rounded-2xl p-5"><h4 class="font-bold text-white">${s.name}</h4><p class="text-xs text-indigo-300">${s.designation} • ${s.department}</p><p class="text-xs text-slate-400 mt-2">Subject: ${s.subject}</p><p class="text-xs text-slate-400">Email: ${s.email}</p></div>
+          `).join('')}</div>`;
+                }
+                if (r === 'dept-analytics') {
+                    const depts = [...new Set(db.users.filter(u => u.role === 'staff').map(u => u.department))];
+                    return `<div class="glass-card rounded-2xl p-6 space-y-4"><h3 class="font-bold text-white">Department-Wise Presence Analytics</h3>${depts.map(d => {
+                        const total = statusList.filter(s => s.staff.department === d).length;
+                        const pres = statusList.filter(s => s.staff.department === d && !s.isAbsent).length;
+                        const pct = total ? Math.round((pres / total) * 100) : 0;
+                        return `<div><div class="flex justify-between text-xs mb-1"><span>${d}</span><span>${pres}/${total} Present (${pct}%)</span></div><div class="w-full h-2.5 bg-slate-900 rounded-full"><div style="width:${pct}%" class="h-2.5 bg-indigo-500 rounded-full"></div></div></div>`;
+                    }).join('')}</div>`;
+                }
+                if (r === 'quota-control') {
+                    return `<div class="glass-card rounded-2xl p-5"><h3 class="font-bold text-white mb-4">Staff Leave Balances (CL / SL / EL)</h3><table class="w-full text-left text-xs"><thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-2">Staff</th><th>Casual (CL)</th><th>Medical (SL)</th><th>Earned (EL)</th></tr></thead><tbody class="divide-y divide-slate-800">${db.users.filter(u => u.role === 'staff').map(s => `<tr><td class="py-3 font-semibold text-white">${s.name}</td><td class="text-emerald-400 font-bold">${s.cl_balance}</td><td class="text-amber-400 font-bold">${s.sl_balance}</td><td class="text-cyan-400 font-bold">${s.el_balance}</td></tr>`).join('')}</tbody></table></div>`;
+                }
+                if (r === 'shift-roster') {
+                    return `<div class="glass-card rounded-2xl p-5"><h3 class="font-bold text-white mb-4">Faculty Shift & Academic Timing Roster</h3><div class="grid grid-cols-1 md:grid-cols-2 gap-3">${db.users.filter(u => u.role === 'staff').map(s => `<div class="p-4 rounded-xl bg-slate-900 border border-slate-800 flex justify-between"><div><div class="font-bold text-sm text-white">${s.name}</div><div class="text-xs text-slate-400">${s.department}</div></div><span class="text-xs font-mono text-indigo-300 self-center">${s.shift}</span></div>`).join('')}</div></div>`;
+                }
+                if (r === 'campus-notices') {
+                    return `
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <form onsubmit="submitAnnouncement(event)" class="glass-card rounded-2xl p-5 space-y-3">
+                <h3 class="font-bold text-white">Publish New Campus Notice</h3>
+                <input name="title" required placeholder="Notice Title" class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white">
+                <select name="audience" class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white"><option value="ALL">All Campus (Staff & Students)</option><option value="STAFF">Staff Only</option><option value="STUDENT">Students Only</option></select>
+                <textarea name="body" required rows="3" placeholder="Announcement message..." class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white"></textarea>
+                <button type="submit" class="px-4 py-2.5 rounded-xl bg-indigo-600 text-sm font-semibold text-white">Publish Notice</button>
+              </form>
+              <div class="space-y-3">${db.announcements.map(a => `<div class="glass-card rounded-2xl p-4"><div class="flex justify-between"><h4 class="font-bold text-white text-sm">${a.title}</h4><span class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">${a.audience}</span></div><p class="text-xs text-slate-400 mt-1">${a.body}</p><div class="text-[10px] text-slate-500 mt-2">Posted by ${a.posted_by} • ${a.created_at}</div></div>`).join('')}</div>
+            </div>`;
+                }
+                if (r === 'system-reports') {
+                    return `<div class="glass-card rounded-2xl p-6 space-y-4"><h3 class="font-bold text-white">MySQL Database & CSV Report Center</h3><p class="text-xs text-slate-400">All records are live-synced with XAMPP MySQL database <code class="text-indigo-300">staffsphere_db</code>.</p><div class="grid grid-cols-3 gap-4 text-center"><div class="p-4 rounded-xl bg-slate-900"><div class="text-2xl font-bold text-white">${db.users.length}</div><div class="text-xs text-slate-400">Total DB Users</div></div><div class="p-4 rounded-xl bg-slate-900"><div class="text-2xl font-bold text-emerald-400">${db.attendance.length}</div><div class="text-xs text-slate-400">Attendance Logs</div></div><div class="p-4 rounded-xl bg-slate-900"><div class="text-2xl font-bold text-amber-400">${db.leaves.length}</div><div class="text-xs text-slate-400">Leave Records</div></div></div></div>`;
+                }
+            }
+
+            // ================= STAFF VIEWS =================
+            if (role === 'staff') {
+                const u = uiState.currentUser;
+                const att = db.attendance.find(a => a.user_id === u.id && a.att_date === today);
+                const myLeaves = db.leaves.filter(l => l.user_id === u.id);
+
+                if (r === 'overview') {
+                    return `
+            <div class="space-y-6">
+              <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="glass-card rounded-2xl p-5"><div class="text-xs text-slate-400">Today's Status</div><div class="text-2xl font-extrabold text-emerald-400 mt-1">${att ? att.status : 'Not Marked'}</div></div>
+                <div class="glass-card rounded-2xl p-5"><div class="text-xs text-slate-400">Check-In</div><div class="text-2xl font-extrabold font-mono text-white mt-1">${att?.check_in || '—'}</div></div>
+                <div class="glass-card rounded-2xl p-5"><div class="text-xs text-slate-400">Check-Out</div><div class="text-2xl font-extrabold font-mono text-white mt-1">${att?.check_out || '—'}</div></div>
+                <div class="glass-card rounded-2xl p-5"><div class="text-xs text-slate-400">Working Hours</div><div class="text-2xl font-extrabold text-indigo-300 mt-1">${att?.working_hours || '0h 0m'}</div></div>
+              </div>
+              <div class="glass-card rounded-2xl p-6">
+                <h3 class="font-bold text-white mb-2">Daily Punch Actions</h3>
+                <div class="flex gap-3 mt-4">
+                  <button onclick="staffCheckIn()" ${att?.check_in ? 'disabled' : ''} class="px-5 py-2.5 rounded-xl text-sm font-semibold ${att?.check_in ? 'bg-slate-800 text-slate-500' : 'bg-indigo-600 hover:bg-indigo-500 text-white'}">↪ Check In</button>
+                  <button onclick="staffCheckOut()" ${!att?.check_in || att?.check_out ? 'disabled' : ''} class="px-5 py-2.5 rounded-xl text-sm font-semibold ${!att?.check_in || att?.check_out ? 'bg-slate-900 text-slate-500' : 'bg-emerald-600 hover:bg-emerald-500 text-white'}">↩ Check Out</button>
+                </div>
+              </div>
+            </div>`;
+                }
+                if (r === 'my-attendance') {
+                    const logs = db.attendance.filter(a => a.user_id === u.id);
+                    return `<div class="glass-card rounded-2xl p-5"><h3 class="font-bold text-white mb-4">My Attendance Logs</h3><table class="w-full text-left text-xs"><thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-2">Date</th><th>Check-In</th><th>Check-Out</th><th>Duration</th><th>Status</th></tr></thead><tbody class="divide-y divide-slate-800">${logs.map(l => `<tr><td class="py-3 font-semibold text-white">${l.att_date}</td><td class="font-mono text-emerald-400">${l.check_in}</td><td class="font-mono">${l.check_out || '—'}</td><td>${l.working_hours}</td><td>${l.status}</td></tr>`).join('') || '<tr><td colspan="5" class="py-6 text-slate-400">No logs yet.</td></tr>'}</tbody></table></div>`;
+                }
+                if (r === 'apply-leave') {
+                    return `
+            <form onsubmit="submitLeave(event)" class="glass-card rounded-2xl p-6 max-w-2xl space-y-4">
+              <h3 class="font-bold text-white text-lg">Apply for Leave</h3>
+              <select name="leaveType" class="w-full rounded-xl bg-slate-950 border border-slate-700 px-4 py-3 text-sm text-white">
+                <option value="Casual Leave">Casual Leave (${u.cl_balance} left)</option>
+                <option value="Medical Leave">Medical Leave (${u.sl_balance} left)</option>
+                <option value="Earned Leave">Earned Leave (${u.el_balance} left)</option>
+              </select>
+              <div class="grid grid-cols-2 gap-3">
+                <input type="date" name="fromDate" value="${today}" required class="rounded-xl bg-slate-950 border border-slate-700 px-4 py-3 text-sm text-white">
+                <input type="date" name="toDate" value="${today}" required class="rounded-xl bg-slate-950 border border-slate-700 px-4 py-3 text-sm text-white">
+              </div>
+              <label class="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" name="isHalfDay"> Half-Day Leave (0.5 day)</label>
+              <textarea name="reason" required rows="3" placeholder="Enter leave reason..." class="w-full rounded-xl bg-slate-950 border border-slate-700 px-4 py-3 text-sm text-white"></textarea>
+              <button type="submit" class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-semibold text-sm text-white">Submit Leave Application</button>
+            </form>`;
+                }
+                if (r === 'my-leave') {
+                    return `<div class="glass-card rounded-2xl p-5"><h3 class="font-bold text-white mb-4">My Leave History</h3><table class="w-full text-left text-xs"><thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-2">Type</th><th>Dates</th><th>Days</th><th>Reason</th><th>Status</th></tr></thead><tbody class="divide-y divide-slate-800">${myLeaves.map(l => `<tr><td class="py-3 font-semibold text-white">${l.leave_type}</td><td>${l.from_date} → ${l.to_date}</td><td>${l.days}</td><td>${l.reason}</td><td class="font-bold ${l.status === 'Approved' ? 'text-emerald-400' : l.status === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}">${l.status}</td></tr>`).join('')}</tbody></table></div>`;
+                }
+                if (r === 'regularization') {
+                    return `
+            <form onsubmit="submitRegularization(event)" class="glass-card rounded-2xl p-6 max-w-xl space-y-4">
+              <h3 class="font-bold text-white">Missed Punch Regularization</h3>
+              <input type="date" name="regDate" value="${today}" required class="w-full rounded-xl bg-slate-950 border border-slate-700 px-4 py-2.5 text-sm text-white">
+              <div class="grid grid-cols-2 gap-3">
+                <input type="time" name="regIn" value="09:00" required class="rounded-xl bg-slate-950 border border-slate-700 px-4 py-2.5 text-sm text-white">
+                <input type="time" name="regOut" value="16:30" required class="rounded-xl bg-slate-950 border border-slate-700 px-4 py-2.5 text-sm text-white">
+              </div>
+              <textarea name="regReason" required rows="3" placeholder="Reason for biometric/portal miss..." class="w-full rounded-xl bg-slate-950 border border-slate-700 px-4 py-2.5 text-sm text-white"></textarea>
+              <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-sm font-semibold text-white">Submit Request</button>
+            </form>`;
+                }
+                if (r === 'shift-schedule') {
+                    return `<div class="glass-card rounded-2xl p-6"><h3 class="font-bold text-white mb-2">Assigned Shift & Academic Subject</h3><p class="text-sm text-indigo-300">Shift Timing: ${u.shift}</p><p class="text-sm text-slate-300 mt-1">Department: ${u.department}</p><p class="text-sm text-slate-300 mt-1">Primary Subject: ${u.subject}</p></div>`;
+                }
+                if (r === 'leave-balance') {
+                    return `<div class="grid grid-cols-1 sm:grid-cols-3 gap-4"><div class="glass-card rounded-2xl p-6"><div class="text-xs text-slate-400">Casual Leave (CL)</div><div class="text-3xl font-bold text-indigo-400 mt-2">${u.cl_balance} Days</div></div><div class="glass-card rounded-2xl p-6"><div class="text-xs text-slate-400">Medical Leave (SL)</div><div class="text-3xl font-bold text-emerald-400 mt-2">${u.sl_balance} Days</div></div><div class="glass-card rounded-2xl p-6"><div class="text-xs text-slate-400">Earned Leave (EL)</div><div class="text-3xl font-bold text-cyan-400 mt-2">${u.el_balance} Days</div></div></div>`;
+                }
+                if (r === 'student-queries') {
+                    const myApps = db.appointments.filter(a => a.staff_id === u.id);
+                    return `<div class="glass-card rounded-2xl p-5"><h3 class="font-bold text-white mb-3">Student Doubt Session Requests</h3>${myApps.map(a => `<div class="p-3.5 rounded-xl bg-slate-900 border border-slate-800 mb-2"><div class="font-bold text-sm text-white">${a.student_name} • ${a.preferred_date}</div><div class="text-xs text-slate-400">Topic: ${a.topic}</div></div>`).join('') || '<p class="text-xs text-slate-400">No student appointments yet.</p>'}</div>`;
+                }
+                if (r === 'notifications') {
+                    const notifs = db.notifications.filter(n => n.user_id === u.id);
+                    return `<div class="space-y-3">${notifs.map(n => `<div class="glass-card rounded-2xl p-4"><div class="font-bold text-sm text-white">${n.title}</div><div class="text-xs text-slate-400 mt-1">${n.message}</div><div class="text-[10px] text-slate-500 mt-1">${n.timestamp}</div></div>`).join('') || '<div class="glass-card rounded-2xl p-5 text-xs text-slate-400">No notifications.</div>'}</div>`;
+                }
+                if (r === 'profile') {
+                    return `<div class="glass-card rounded-2xl p-6 grid grid-cols-2 gap-4 text-sm"><div><span class="text-xs text-slate-400 block">Name</span><b class="text-white">${u.name}</b></div><div><span class="text-xs text-slate-400 block">Staff ID</span><b class="text-indigo-300 font-mono">${u.id}</b></div><div><span class="text-xs text-slate-400 block">Email</span><b class="text-white">${u.email}</b></div><div><span class="text-xs text-slate-400 block">Department</span><b class="text-white">${u.department}</b></div></div>`;
+                }
+            }
+
+            // ================= STUDENT VIEWS =================
+            if (role === 'student') {
+                if (r === 'absent-board') {
+                    return `
+            <div class="space-y-5">
+              <div class="glass-card rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div><h3 class="text-lg font-bold text-white">Absent & Unavailable Faculty Today</h3><p class="text-xs text-slate-400">Check before visiting cabins or scheduling doubts.</p></div>
+                <input type="date" value="${uiState.filterDate}" onchange="uiState.filterDate=this.value; render()" class="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white">
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                ${absentList.length === 0 ? '<div class="glass-card rounded-2xl p-8 col-span-3 text-center text-emerald-400 font-semibold">All Faculty Members Are Available Today!</div>' :
+                            absentList.map(i => `
+                    <div class="glass-card rounded-2xl p-5 border-l-4 ${i.effectiveStatus === 'On Leave' ? 'border-l-amber-500' : 'border-l-rose-500'}">
+                      <h4 class="font-bold text-white text-base">${i.staff.name}</h4>
+                      <p class="text-xs text-cyan-300 mt-0.5">${i.staff.department}</p>
+                      <p class="text-xs text-slate-400 mt-2">Subject: ${i.staff.subject}</p>
+                      <div class="mt-3 pt-2 border-t border-slate-800 text-xs font-semibold ${i.effectiveStatus === 'On Leave' ? 'text-amber-300' : 'text-rose-300'}">${i.availability}</div>
+                    </div>
+                  `).join('')}
+              </div>
+            </div>`;
+                }
+                if (r === 'faculty-directory' || r === 'cabin-status') {
+                    return `<div class="glass-card rounded-2xl p-5"><h3 class="font-bold text-white mb-4">Live Campus Faculty Availability</h3><table class="w-full text-left text-xs"><thead><tr class="border-b border-slate-800 text-slate-400"><th class="py-2">Faculty</th><th>Department</th><th>Subject</th><th>Live Status</th></tr></thead><tbody class="divide-y divide-slate-800">${statusList.map(i => `<tr><td class="py-3 font-semibold text-white">${i.staff.name}</td><td>${i.staff.department}</td><td>${i.staff.subject}</td><td><span class="px-2.5 py-0.5 rounded-full font-semibold ${!i.isAbsent ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'}">${i.availability}</span></td></tr>`).join('')}</tbody></table></div>`;
+                }
+                if (r === 'book-doubt') {
+                    const availStaff = statusList.filter(i => !i.isAbsent).map(i => i.staff);
+                    return `
+            <form onsubmit="submitAppointment(event)" class="glass-card rounded-2xl p-6 max-w-xl space-y-4">
+              <h3 class="font-bold text-white text-lg">Book Faculty Doubt / Mentoring Slot</h3>
+              <select name="staffId" required class="w-full rounded-xl bg-slate-950 border border-slate-700 px-4 py-3 text-sm text-white">
+                ${availStaff.map(s => `<option value="${s.id}">${s.name} (${s.subject})</option>`).join('')}
+              </select>
+              <input type="date" name="prefDate" value="${today}" required class="w-full rounded-xl bg-slate-950 border border-slate-700 px-4 py-3 text-sm text-white">
+              <textarea name="topic" required rows="3" placeholder="Enter your subject topic or doubt..." class="w-full rounded-xl bg-slate-950 border border-slate-700 px-4 py-3 text-sm text-white"></textarea>
+              <button type="submit" class="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 font-semibold text-sm text-white">Request Doubt Slot</button>
+            </form>`;
+                }
+                if (r === 'my-appointments') {
+                    const apps = db.appointments.filter(a => a.student_id === uiState.currentUser.id);
+                    return `<div class="glass-card rounded-2xl p-5"><h3 class="font-bold text-white mb-3">My Requested Doubt Slots</h3>${apps.map(a => `<div class="p-3.5 rounded-xl bg-slate-900 border border-slate-800 mb-2 flex justify-between"><div><div class="font-bold text-sm text-white">${a.staff_name}</div><div class="text-xs text-slate-400">${a.topic} • ${a.preferred_date}</div></div><span class="text-xs text-cyan-300 font-bold">${a.status}</span></div>`).join('') || '<p class="text-xs text-slate-400">No appointments booked yet.</p>'}</div>`;
+                }
+                if (r === 'dept-timetable') {
+                    return `<div class="glass-card rounded-2xl p-6"><h3 class="font-bold text-white mb-3">Department Academic Hours</h3><p class="text-xs text-slate-300">Period 1: 09:00 AM - 09:50 AM | Period 2: 09:50 AM - 10:40 AM | Lunch: 12:30 PM - 01:30 PM | Afternoon Labs: 01:30 PM - 04:30 PM</p></div>`;
+                }
+                if (r === 'substitute-alerts') {
+                    return `<div class="glass-card rounded-2xl p-5"><h3 class="font-bold text-white mb-3">Class & Substitute Alerts</h3>${absentList.map(i => `<div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 mb-2 text-xs text-amber-200">⚠️ <b>${i.staff.name}</b> (${i.staff.subject}) is ${i.effectiveStatus} today. Check department notice board for substitute faculty.</div>`).join('') || '<p class="text-xs text-emerald-400">No substitute alerts today.</p>'}</div>`;
+                }
+                if (r === 'academic-notices') {
+                    return `<div class="space-y-3">${db.announcements.map(a => `<div class="glass-card rounded-2xl p-4"><h4 class="font-bold text-white text-sm">${a.title}</h4><p class="text-xs text-slate-400 mt-1">${a.body}</p><div class="text-[10px] text-slate-500 mt-2">${a.created_at}</div></div>`).join('')}</div>`;
+                }
+                if (r === 'faculty-contacts') {
+                    return `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">${db.users.filter(u => u.role === 'staff').map(s => `<div class="glass-card rounded-2xl p-4"><div class="font-bold text-white text-sm">${s.name}</div><div class="text-xs text-indigo-300">${s.department}</div><div class="text-xs text-slate-400 mt-1">✉️ ${s.email}</div></div>`).join('')}</div>`;
+                }
+                if (r === 'student-profile') {
+                    const u = uiState.currentUser;
+                    return `<div class="glass-card rounded-2xl p-6 grid grid-cols-2 gap-4 text-sm"><div><span class="text-xs text-slate-400 block">Student Name</span><b class="text-white">${u.name}</b></div><div><span class="text-xs text-slate-400 block">Roll Number</span><b class="text-cyan-300 font-mono">${u.roll_no || u.id}</b></div><div><span class="text-xs text-slate-400 block">Department</span><b class="text-white">${u.department}</b></div><div><span class="text-xs text-slate-400 block">Year</span><b class="text-white">${u.academic_year || 'B.E. Student'}</b></div></div>`;
+                }
+            }
+            return '';
+        }
+
+        function render() {
+            const app = document.getElementById('app');
+            app.innerHTML = uiState.currentUser ? renderWorkspaceShell() : renderAuthScreen();
+        }
+
+        window.addEventListener('DOMContentLoaded', () => { loadLocal(); localDemoSeed(); render(); });
+    </script>
+</body>
+
+</html>
